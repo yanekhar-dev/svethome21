@@ -240,14 +240,15 @@ def intervals(cells: list[str], table: dict) -> list[str]:
 
 def format_message(data: dict, changed: set[str], header: str) -> str:
     wd = ["пн", "вт", "ср", "чт", "пт", "сб", "нд"]
-    lines = [f"⚡ <b>{header}</b>",
-             f"📍 {STREET} {HOUSE}" + (f" · черга {data['group']}" if data.get("group") else "")]
+    lines = []
     today = datetime.now(KYIV).date().isoformat()
     for date in sorted(d for d in data["days"] if d >= today):
         cells = data["days"][date]
         d = datetime.fromisoformat(date)
         mark = " 🆕" if date in changed else ""
-        lines.append(f"\n📅 <b>{d:%d.%m} ({wd[d.weekday()]})</b>{mark}")
+        if lines:
+            lines.append("")
+        lines.append(f"📅 <b>{d:%d.%m} ({wd[d.weekday()]})</b>{mark}")
         off = intervals(cells, OFF_HALVES)
         maybe = intervals(cells, MAYBE_HALVES)
         if not off and not maybe:
@@ -257,8 +258,7 @@ def format_message(data: dict, changed: set[str], header: str) -> str:
         for s in maybe:
             lines.append(f"🟡 можливо {s}")
     if data.get("updated"):
-        lines.append(f"\n<i>Оновлено на сайті: {data['updated']}</i>")
-    lines.append(f'<a href="{URL}">Сайт ДТЕК</a>')
+        lines.append(f"\nОновлено на сайті: {data['updated']}")
     return "\n".join(lines)
 
 
