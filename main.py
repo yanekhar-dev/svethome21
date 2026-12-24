@@ -16,6 +16,7 @@ import json
 import os
 import re
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
@@ -76,7 +77,7 @@ def read_incoming(state: dict) -> list[str]:
         msg = upd.get("message") or {}
         chat = str((msg.get("chat") or {}).get("id", ""))
         if chat:
-            askers.append(chat)
+            askers.append((chat, (msg.get("text") or "").strip().lower()))
     return askers
 
 
@@ -286,12 +287,32 @@ async def main():
     state = load_state()
     askers = read_incoming(state)
 
-    chat_id = CHAT_ID or state.get("chat_id") or (askers[-1] if askers else "")
-    if not chat_id:
+    # подписчики: все, кто писал боту (+ старый chat_id и секрет TG_CHAT_ID)
+    chats = list(dict.fromkeys(
+        state.get("chats", [])
+        + ([state["chat_id"]] if state.get("chat_id") else [])
+        + [c.strip() for c in CHAT_ID.split(",") if c.strip()]))
+    state.pop("chat_id", None)
+
+    want_now = set()
+    for chat, text in askers:
+        if text in ("/stop", "stop", "стоп"):
+            if chat in chats:
+                chats.remove(chat)
+            try:
+                send(chat, "Підписку скасовано. Щоб підписатися знову, напишіть /start")
+            except Exception:
+                pass
+            want_now.discard(chat)
+        else:
+            if chat not in chats:
+                chats.append(chat)
+            want_now.add(chat)
+
+    if not chats:
+        state["chats"] = []
         save_state(state)
-        sys.exit("Неизвестен chat id: напишите боту /start в Telegram и запустите проверку ещё раз")
-    if not CHAT_ID:
-        state["chat_id"] = chat_id
+        sys.exit("Нет подписчиков: напишите боту /start в Telegram и запустите проверку ещё раз")
 
     data = await fetch_schedule()
 
@@ -301,18 +322,28 @@ async def main():
     changed = {d for d, h in new.items() if old.get(d) != h}
     first_run = not old
 
-    sent = False
+    def deliver(targets, text):
+        for chat in targets:
+            try:
+                send(chat, text)
+            except urllib.error.HTTPError as e:
+                print("Не удалось отправить в чат:", e.code)
+                if e.code in (400, 403):  # бота заблокировали или чат удалён
+                    chats.remove(chat)
+            except Exception as e:
+                print("Не удалось отправить:", e)
+
     if changed or data.get("group") != state.get("group"):
-        header = "Графік відключень" if first_run else "Графік змінився"
-        send(chat_id, format_message(data, set() if first_run else changed, header))
-        sent = True
+        deliver(list(chats), format_message(data, set() if first_run else changed, ""))
         print("Отправлено: график изменился", sorted(changed))
+        want_now.clear()
     else:
         print("Без изменений")
 
-    # если вы что-то написали боту — пришлём текущий график (только вам, не посторонним)
-    if chat_id in askers and not sent:
-        send(chat_id, format_message(data, set(), "Поточний графік"))
+    # кто написал боту — получает текущий график
+    deliver([c for c in want_now if c in chats], format_message(data, set(), ""))
+
+    state["chats"] = chats
 
     state["days"] = new
     state["group"] = data.get("group")
